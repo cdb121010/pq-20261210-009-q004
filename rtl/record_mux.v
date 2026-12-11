@@ -6,6 +6,12 @@ module record_mux (
     input wire push_ready,
     output reg push,
     output reg [191:0] payload,
+    input wire conflict_valid,
+    output reg conflict_ready,
+    input wire [5:0] conflict_row,
+    input wire [4:0] conflict_col,
+    input wire [7:0] conflict_old,
+    input wire [7:0] conflict_new,
     input wire seg_valid,
     output reg seg_ready,
     input wire [4:0] seg_left,
@@ -20,6 +26,8 @@ module record_mux (
     input wire [5:0] line_low,
     input wire [5:0] line_high,
     input wire [5:0] line_segments,
+    input wire [5:0] line_covered,
+    input wire [7:0] line_conflicts,
     input wire band_valid,
     output reg band_ready,
     input wire [4:0] band_left,
@@ -51,13 +59,14 @@ module record_mux (
     input wire [5:0] bbox_last,
     output reg select_receipt
 );
-    localparam SEGMENT=8'h01, LINE=8'h02, BAND=8'h03, PAGE=8'h04, FAILURE=8'h05;
+    localparam SEGMENT=8'h01, LINE=8'h02, BAND=8'h03, PAGE=8'h04, FAILURE=8'h05, CONFLICT=8'h06;
     reg [31:0] body0, body1, body2, body3;
     reg [7:0] kind;
     reg [7:0] flags;
 
     always @* begin
         push = 0;
+        conflict_ready = 0;
         seg_ready = 0;
         line_ready = 0;
         band_ready = 0;
@@ -83,7 +92,12 @@ module record_mux (
             receipt_ready = push_ready;
             select_receipt = 1;
         end else if (accepting) begin
-            if (band_valid) begin
+            if (conflict_valid) begin
+                kind = CONFLICT;
+                body0 = {2'b0,conflict_row,3'b0,conflict_col,conflict_old,conflict_new};
+                push = 1;
+                conflict_ready = push_ready;
+            end else if (band_valid) begin
                 kind = BAND;
                 body0 = {3'b0,band_left,3'b0,band_right,2'b0,band_first,2'b0,band_last};
                 body1 = {band_ink,band_segments};
@@ -99,6 +113,7 @@ module record_mux (
                 kind = LINE;
                 body0 = {2'b0,line_y,2'b0,line_ink,2'b0,line_segments,8'd0};
                 body1 = {10'b0,line_low,10'b0,line_high};
+                body2 = {18'b0,line_conflicts,line_covered};
                 push = 1;
                 line_ready = push_ready;
             end

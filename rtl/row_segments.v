@@ -1,4 +1,8 @@
 
+// 行段检测:按纸面列顺序消费已覆盖的列,左侧已经确定的范围即刻成段交付。
+// 折返留下的空洞会让消费停在前沿 frontier 之前,空洞仍可被后续经过填补;
+// 前沿处的未闭合片段保持可变,跨越多次经过。行收尾时未覆盖的列按背景处理,
+// 未闭合的片段在行尾强制封口。已交付的段不会因重复经过而再次输出。
 module row_segments #(
     parameter COLS=32,
     parameter XW=5,
@@ -10,13 +14,16 @@ module row_segments #(
     input wire [XW:0] width,
     input wire [XW:0] min_ink,
     input wire [XW:0] join_gap,
-    input wire row_valid,
-    output wire row_ready,
-    input wire [COLS-1:0] row_bits,
-    input wire [YW-1:0] row_number,
-    input wire [XW:0] row_low_clip,
-    input wire [XW:0] row_high_clip,
-    input wire row_last,
+    input wire [COLS-1:0] bits,
+    input wire [XW:0] frontier,
+    input wire [YW-1:0] cur_row,
+    input wire fin_valid,
+    output wire fin_ready,
+    input wire [XW:0] fin_low_clip,
+    input wire [XW:0] fin_high_clip,
+    input wire [XW:0] fin_covered,
+    input wire [7:0] fin_conflicts,
+    input wire fin_last,
     output reg seg_valid,
     input wire seg_ready,
     output reg [XW-1:0] seg_left,
@@ -30,34 +37,34 @@ module row_segments #(
     output reg [XW:0] done_low_clip,
     output reg [XW:0] done_high_clip,
     output reg [XW:0] done_segments,
+    output reg [XW:0] done_covered,
+    output reg [7:0] done_conflicts,
     output reg done_last,
+    output wire open_segment,
+    output wire [XW-1:0] open_left,
     output wire busy
 );
-    localparam IDLE=0, SCAN=1, FLUSH=2, AFTER=3, DONE=4;
-    reg [2:0] state;
-    reg [COLS-1:0] bits;
     reg [XW:0] cursor;
-    reg [YW-1:0] row;
-    reg last;
-    reg [XW:0] low_clip, high_clip;
-    reg [XW:0] count_total;
-    reg [XW:0] count_segments;
     reg in_segment;
     reg [XW-1:0] left, right;
     reg [XW:0] count_ink;
     reg [XW:0] gap;
-    wire at_end = cursor == width;
-    wire current_bit = cursor < width && bits[cursor[XW-1:0]];
-    assign row_ready = state == IDLE;
-    assign busy = state != IDLE;
+    reg [XW:0] count_total;
+    reg [XW:0] count_segments;
+    wire [XW:0] limit = fin_valid ? width : frontier;
+    wire current_bit = cursor < limit && bits[cursor[XW-1:0]];
+    assign fin_ready = row_done_valid && row_done_ready;
+    assign open_segment = in_segment;
+    assign open_left = left;
+    assign busy = in_segment || cursor != 0 || seg_valid || row_done_valid;
 
-    task send_segment;
+    task close_segment;
         begin
             if (in_segment && count_ink >= min_ink) begin
                 seg_valid <= 1;
                 seg_left <= left;
                 seg_right <= right;
-                seg_row <= row;
+                seg_row <= cur_row;
                 seg_ink <= count_ink;
                 count_segments <= count_segments + 1'b1;
             end
@@ -69,20 +76,14 @@ module row_segments #(
 
     always @(posedge clk) begin
         if (rst || cancel) begin
-            state <= IDLE;
-            bits <= 0;
             cursor <= 0;
-            row <= 0;
-            last <= 0;
-            low_clip <= 0;
-            high_clip <= 0;
-            count_total <= 0;
-            count_segments <= 0;
             in_segment <= 0;
             left <= 0;
             right <= 0;
             count_ink <= 0;
             gap <= 0;
+            count_total <= 0;
+            count_segments <= 0;
             seg_valid <= 0;
             seg_left <= 0;
             seg_right <= 0;
@@ -94,76 +95,60 @@ module row_segments #(
             done_low_clip <= 0;
             done_high_clip <= 0;
             done_segments <= 0;
+            done_covered <= 0;
+            done_conflicts <= 0;
             done_last <= 0;
         end else begin
             if (seg_valid && seg_ready)
                 seg_valid <= 0;
-            case (state)
-                IDLE: begin
-                    if (row_valid) begin
-                        bits <= row_bits;
-                        row <= row_number;
-                        last <= row_last;
-                        low_clip <= row_low_clip;
-                        high_clip <= row_high_clip;
-                        cursor <= 0;
-                        count_total <= 0;
-                        count_segments <= 0;
-                        in_segment <= 0;
-                        count_ink <= 0;
-                        gap <= 0;
-                        state <= SCAN;
-                    end
+            if (row_done_valid) begin
+                if (row_done_ready) begin
+                    row_done_valid <= 0;
+                    cursor <= 0;
+                    in_segment <= 0;
+                    left <= 0;
+                    right <= 0;
+                    count_ink <= 0;
+                    gap <= 0;
+                    count_total <= 0;
+                    count_segments <= 0;
                 end
-                SCAN: begin
-                    if (!seg_valid) begin
-                        if (at_end) begin
-                            send_segment();
-                            state <= FLUSH;
+            end else if (!seg_valid) begin
+                if (fin_valid && cursor == width) begin
+                    if (in_segment) begin
+                        close_segment();
+                    end else begin
+                        row_done_valid <= 1;
+                        done_row <= cur_row;
+                        done_ink <= count_total;
+                        done_low_clip <= fin_low_clip;
+                        done_high_clip <= fin_high_clip;
+                        done_segments <= count_segments;
+                        done_covered <= fin_covered;
+                        done_conflicts <= fin_conflicts;
+                        done_last <= fin_last;
+                    end
+                end else if (cursor < limit) begin
+                    if (current_bit) begin
+                        count_total <= count_total + 1'b1;
+                        if (!in_segment) begin
+                            in_segment <= 1;
+                            left <= cursor[XW-1:0];
+                            count_ink <= 1;
                         end else begin
-                            if (current_bit) begin
-                                count_total <= count_total + 1'b1;
-                                if (!in_segment) begin
-                                    in_segment <= 1;
-                                    left <= cursor[XW-1:0];
-                                    count_ink <= 1;
-                                end else begin
-                                    count_ink <= count_ink + 1'b1;
-                                end
-                                right <= cursor[XW-1:0];
-                                gap <= 0;
-                            end else if (in_segment) begin
-                                if (gap == join_gap)
-                                    send_segment();
-                                else
-                                    gap <= gap + 1'b1;
-                            end
-                            cursor <= cursor + 1'b1;
+                            count_ink <= count_ink + 1'b1;
                         end
+                        right <= cursor[XW-1:0];
+                        gap <= 0;
+                    end else if (in_segment) begin
+                        if (gap == join_gap)
+                            close_segment();
+                        else
+                            gap <= gap + 1'b1;
                     end
+                    cursor <= cursor + 1'b1;
                 end
-                FLUSH: begin
-                    if (!seg_valid)
-                        state <= AFTER;
-                end
-                AFTER: begin
-                    row_done_valid <= 1;
-                    done_row <= row;
-                    done_ink <= count_total;
-                    done_low_clip <= low_clip;
-                    done_high_clip <= high_clip;
-                    done_segments <= count_segments;
-                    done_last <= last;
-                    state <= DONE;
-                end
-                DONE: begin
-                    if (row_done_ready) begin
-                        row_done_valid <= 0;
-                        state <= IDLE;
-                    end
-                end
-                default: state <= IDLE;
-            endcase
+            end
         end
     end
 endmodule

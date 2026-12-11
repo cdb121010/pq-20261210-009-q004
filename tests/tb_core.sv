@@ -1,4 +1,3 @@
-
 `timescale 1ns/1ps
 module tb_core;
     reg clk=0;
@@ -18,6 +17,7 @@ module tb_core;
     reg sample_valid=0;
     wire sample_ready;
     reg [7:0] sample_gray=0;
+    reg [4:0] sample_col=0;
     reg sample_end_line=0,sample_end_page=0;
     wire stream_valid,stream_first,stream_last;
     reg stream_ready=0;
@@ -101,9 +101,10 @@ module tb_core;
         end
     endtask
     task expect_line(input [15:0] id,gen,input [7:0] y,ink,segments,
-                     input [15:0] lo,hi);
+                     input [15:0] lo,hi,input [7:0] conflicts,input [5:0] covered);
         begin
-            expect_packet(32'h02000000,{gen,id},{y,ink,segments,8'h0},{lo,hi},0,0);
+            expect_packet(32'h02000000,{gen,id},{y,ink,segments,8'h0},{lo,hi},
+                          {18'b0,conflicts,covered},0);
         end
     endtask
     task expect_band(input [15:0] id,gen,input [7:0] l,r,a,b,
@@ -119,6 +120,12 @@ module tb_core;
                           {rows,occupied,first,last},{segments,bands});
         end
     endtask
+    task expect_conflict(input [15:0] id,gen,input [5:0] y,input [4:0] col,
+                         input [7:0] old_gray,new_gray);
+        begin
+            expect_packet(32'h06000000,{gen,id},{2'b0,y,3'b0,col,old_gray,new_gray},0,0,0);
+        end
+    endtask
     task wait_records;
         integer timeout;
         begin
@@ -130,6 +137,22 @@ module tb_core;
             if(timeout==15000) $fatal(1,"timeout waiting records got %0d expected %0d",packet_total,expected_total);
             repeat(10) tick();
             if(packet_total!==expected_total) $fatal(1,"extra records %0d vs %0d",packet_total,expected_total);
+            for(k=verified*6;k<expected_total*6;k=k+1) begin
+                if(received[k]!==expected[k])
+                    $fatal(1,"packet %0d word %0d got %08h expected %08h",k/6,k%6,received[k],expected[k]);
+            end
+            verified=expected_total;
+        end
+    endtask
+    task wait_packets;
+        integer timeout;
+        begin
+            timeout=0;
+            while(packet_total<expected_total && timeout<15000) begin
+                tick();
+                timeout=timeout+1;
+            end
+            if(timeout==15000) $fatal(1,"timeout waiting packets got %0d expected %0d",packet_total,expected_total);
             for(k=verified*6;k<expected_total*6;k=k+1) begin
                 if(received[k]!==expected[k])
                     $fatal(1,"packet %0d word %0d got %08h expected %08h",k/6,k%6,received[k],expected[k]);
@@ -156,11 +179,12 @@ module tb_core;
             while(!sample_ready) tick();
         end
     endtask
-    task pixel(input [7:0] gray,input line_end,page_end);
+    task pixel(input [4:0] col,input [7:0] gray,input line_end,page_end);
         integer attempts;
         begin
             @(negedge clk);
             sample_valid=1;
+            sample_col=col;
             sample_gray=gray;
             sample_end_line=line_end;
             sample_end_page=page_end;
@@ -178,7 +202,7 @@ module tb_core;
         integer x;
         begin
             for(x=0;x<width;x=x+1)
-                pixel(bits[x]?8'd20:8'd230,x==width-1,last && x==width-1);
+                pixel(x[4:0],bits[x]?8'd20:8'd230,x==width-1,last && x==width-1);
         end
     endtask
     task read_status(input [4:0] addr,input [31:0] value);
@@ -227,12 +251,12 @@ module tb_core;
             row(32'h00000000,8,0);
             row(32'h00000001,8,1);
             expect_seg(16'h10,0,0,4,0,4);
-            expect_line(16'h10,0,0,4,1,0,0);
-            expect_line(16'h10,0,1,0,0,0,0);
+            expect_line(16'h10,0,0,4,1,0,0,0,8);
+            expect_line(16'h10,0,1,0,0,0,0,0,8);
             expect_seg(16'h10,0,6,7,2,2);
-            expect_line(16'h10,0,2,2,1,0,0);
-            expect_line(16'h10,0,3,0,0,0,0);
-            expect_line(16'h10,0,4,1,0,0,0);
+            expect_line(16'h10,0,2,2,1,0,0,0,8);
+            expect_line(16'h10,0,3,0,0,0,0,0,8);
+            expect_line(16'h10,0,4,1,0,0,0,0,8);
             expect_band(16'h10,0,0,7,0,2,6,2,2);
             expect_page(16'h10,0,0,0,7,40,7,0,0,5,2,0,2,2,1);
             wait_records();
@@ -262,27 +286,27 @@ module tb_core;
             for(col=0;col<32;col=col+1)
                 cfg_entry(col[4:0],0,200);
             try_commit(0);
-            pixel(50,0,0);
-            pixel(120,0,0);
-            pixel(170,0,0);
-            pixel(201,1,0);
-            pixel(110,0,0);
-            pixel(130,0,0);
-            pixel(140,0,0);
-            pixel(150,1,1);
+            pixel(0,50,0,0);
+            pixel(1,120,0,0);
+            pixel(2,170,0,0);
+            pixel(3,201,1,0);
+            pixel(0,110,0,0);
+            pixel(1,130,0,0);
+            pixel(2,140,0,0);
+            pixel(3,150,1,1);
             expect_seg(16'h20,1,0,1,0,2);
-            expect_line(16'h20,1,0,2,1,1,1);
+            expect_line(16'h20,1,0,2,1,1,1,0,4);
             expect_seg(16'h20,1,0,0,1,1);
-            expect_line(16'h20,1,1,1,1,0,0);
+            expect_line(16'h20,1,1,1,1,0,0,0,4);
             expect_band(16'h20,1,0,1,0,1,3,2,2);
             expect_page(16'h20,1,8,0,1,8,3,1,1,2,2,0,1,2,1);
             wait_records();
             try_commit(1);
             if (generation!=2) $fatal(1,"second generation missing");
             page(16'h21,2,1,127,1,0,0);
-            pixel(120,0,0);
-            pixel(150,1,1);
-            expect_line(16'h21,2,0,0,0,0,0);
+            pixel(0,120,0,0);
+            pixel(1,150,1,1);
+            expect_line(16'h21,2,0,0,0,0,0,0,2);
             expect_page(16'h21,2,3,0,0,2,0,0,0,1,0,0,0,0,0);
             wait_records();
             read_status(0,2);
@@ -295,15 +319,15 @@ module tb_core;
         begin
             ready_mode=0;
             page(16'h30,4,2,127,1,0,0);
-            pixel(0,0,0);
-            pixel(0,1,0);
+            pixel(0,0,0,0);
+            pixel(1,0,0,1);
             expect_packet(32'h05010010,{16'd2,16'h30},0,0,32'h00000100,0);
             wait_records();
             read_status(3,1);
             read_status(10,{16'd2,16'd0});
             read_status(11,0);
             page(16'h31,3,1,127,1,0,0);
-            pixel(0,0,0);
+            pixel(0,0,0,0);
             @(negedge clk);page_abort=1;
             tick();
             @(negedge clk);page_abort=0;
@@ -311,15 +335,20 @@ module tb_core;
             wait_records();
             read_status(3,2);
             read_status(10,{16'd1,16'd0});
+            page(16'h33,4,1,127,1,0,0);
+            pixel(4,0,0,0);
+            expect_packet(32'h05040040,{16'd2,16'h33},0,0,32'h00000400,0);
+            wait_records();
+            read_status(3,3);
             page(16'h32,1,1,127,1,0,0);
-            pixel(0,1,1);
+            pixel(0,0,1,1);
             expect_seg(16'h32,2,0,0,0,1);
-            expect_line(16'h32,2,0,1,1,0,0);
+            expect_line(16'h32,2,0,1,1,0,0,0,1);
             expect_band(16'h32,2,0,0,0,0,1,1,1);
             expect_page(16'h32,2,4,0,0,1,1,0,0,1,1,0,0,1,1);
             wait_records();
             read_status(2,4);
-            $display("RECOVERY malformed=1 abort=1 following-page=complete");
+            $display("RECOVERY marker=1 abort=1 column=4 following-page=complete");
         end
     endtask
     task run_full_width;
@@ -329,10 +358,10 @@ module tb_core;
             page(16'h40,32,4,127,1,0,0);
             for(y=0;y<4;y=y+1) begin
                 for(x=0;x<32;x=x+1)
-                    pixel(x%2==0 ? 20:230,x==31,y==3 && x==31);
+                    pixel(x[4:0],x%2==0 ? 20:230,x==31,y==3 && x==31);
                 for(x=0;x<32;x=x+2)
                     expect_seg(16'h40,2,x,x,y,1);
-                expect_line(16'h40,2,y,16,16,0,16);
+                expect_line(16'h40,2,y,16,16,0,16,0,32);
             end
             expect_band(16'h40,2,0,30,0,3,64,64,4);
             expect_page(16'h40,2,8,0,30,128,64,0,64,4,4,0,3,64,1);
@@ -352,9 +381,9 @@ module tb_core;
             ready_mode=1;
             page(16'h50,1,1,127,1,0,0);
             old_count=packet_total;
-            pixel(10,1,1);
+            pixel(0,10,1,1);
             expect_seg(16'h50,2,0,0,0,1);
-            expect_line(16'h50,2,0,1,1,0,0);
+            expect_line(16'h50,2,0,1,1,0,0,0,1);
             expect_band(16'h50,2,0,0,0,0,1,1,1);
             expect_page(16'h50,2,4,0,0,1,1,0,0,1,1,0,0,1,1);
             repeat(35) tick();
@@ -369,16 +398,99 @@ module tb_core;
                 $fatal(1,"bank change while packets drain lost old packets");
             ready_mode=2;
             page(16'h51,2,1,127,1,0,0);
-            pixel(25,0,0);
-            pixel(125,1,1);
+            pixel(0,25,0,0);
+            pixel(1,125,1,1);
             expect_seg(16'h51,3,0,1,0,2);
-            expect_line(16'h51,3,0,2,1,1,0);
+            expect_line(16'h51,3,0,2,1,1,0,0,2);
             expect_band(16'h51,3,0,1,0,0,2,1,1);
             expect_page(16'h51,3,12,0,1,2,2,1,0,1,1,0,0,1,1);
             wait_records();
             read_status(2,7);
             read_status(12,{16'h51,16'd3});
             $display("DRAIN old=%0d next=%0d current-generation=%0d",16'h50,16'h51,generation);
+        end
+    endtask
+    task run_backtrack;
+        begin
+            ready_mode=0;
+            page(16'h60,8,2,127,1,0,1);
+            // 第一趟正扫:列 0..5,词 B(列 4..6)在列 5 处中断
+            pixel(0,200,0,0);
+            pixel(1,60,0,0);
+            pixel(2,60,0,0);
+            pixel(3,200,0,0);
+            pixel(4,60,0,0);
+            pixel(5,60,0,0);
+            expect_seg(16'h60,3,1,2,0,2);
+            wait_packets();
+            // 折返前:词 A 已交付,词 B 仍是前沿处的可变片段
+            read_status(18,{2'b0,6'd0,2'b0,6'd6,2'b0,6'd6,1'b1,5'd4});
+            // 上位机暂停,开始回扫折返
+            @(negedge clk); ready_mode=1;
+            pixel(5,60,0,0);
+            pixel(4,60,0,0);
+            pixel(3,200,0,0);
+            pixel(2,200,0,0);
+            pixel(1,60,0,0);
+            expect_conflict(16'h60,3,0,2,60,200);
+            // 再次正扫:重复经过不重新消费,列 5 读数冲突,列 6 补齐词 B
+            pixel(1,60,0,0);
+            pixel(2,60,0,0);
+            pixel(3,200,0,0);
+            pixel(4,60,0,0);
+            pixel(5,200,0,0);
+            pixel(6,60,0,0);
+            expect_conflict(16'h60,3,0,5,60,200);
+            expect_seg(16'h60,3,4,6,0,3);
+            expect_line(16'h60,3,0,5,2,0,0,2,8);
+            // 行收尾前核对:重复 8 次、冲突 2 次,词 B 已补齐但仍可变
+            read_status(20,{16'b0,8'd8,8'd2});
+            read_status(19,{4'b0,1'b1,6'd0,5'd5,8'd60,8'd200});
+            read_status(18,{2'b0,6'd0,2'b0,6'd7,2'b0,6'd7,1'b1,5'd4});
+            pixel(7,200,1,0);
+            repeat(20) tick();
+            // 上位机仍暂停:已交付记录不变,行 0 已稳定,页收据尚未形成
+            if(packet_total!==verified || !page_busy)
+                $fatal(1,"pause mutated delivered records or formed receipt early");
+            read_status(18,{2'b0,6'd1,2'b0,6'd0,2'b0,6'd0,1'b0,5'd0});
+            // 恢复接收,行 1 单向正扫,页收据此时才稳定
+            @(negedge clk); ready_mode=0;
+            pixel(0,200,0,0);
+            pixel(1,200,0,0);
+            pixel(2,60,0,0);
+            pixel(3,60,0,0);
+            pixel(4,200,0,0);
+            pixel(5,200,0,0);
+            pixel(6,200,0,0);
+            pixel(7,200,1,1);
+            expect_seg(16'h60,3,2,3,1,2);
+            expect_line(16'h60,3,1,2,1,0,0,0,8);
+            expect_band(16'h60,3,1,6,0,1,7,3,2);
+            expect_page(16'h60,3,0,1,6,16,7,0,0,2,2,0,1,3,1);
+            wait_records();
+            read_status(2,8);
+            read_status(10,{16'd26,16'd3});
+            read_status(11,{16'd2,16'd1});
+            // 空洞页:第一趟从行中开始,低列空洞挡住前沿,片段悬而未定
+            page(16'h61,6,1,127,1,0,0);
+            pixel(2,60,0,0);
+            pixel(3,200,0,0);
+            pixel(4,60,0,0);
+            pixel(5,60,0,0);
+            read_status(18,{2'b0,6'd0,2'b0,6'd0,2'b0,6'd4,1'b0,5'd0});
+            // 折返补扫低列后前沿跳到行尾,整行才依次定稿
+            pixel(0,200,0,0);
+            pixel(1,200,1,1);
+            expect_seg(16'h61,3,2,2,0,1);
+            expect_seg(16'h61,3,4,5,0,2);
+            expect_line(16'h61,3,0,3,2,0,0,0,6);
+            expect_band(16'h61,3,2,5,0,0,3,2,1);
+            expect_page(16'h61,3,0,2,5,6,3,0,0,1,1,0,0,2,1);
+            wait_records();
+            read_status(2,9);
+            read_status(10,{16'd6,16'd2});
+            read_status(11,{16'd1,16'd1});
+            $display("BACKTRACK dups=8 conflicts=2 merged-seg=(4,6) hole-fill receipt-after-last-line");
         end
     endtask
     task run_rejection_and_final_marker;
@@ -397,10 +509,10 @@ module tb_core;
             if(page_rejected)
                 $fatal(1,"reject status must be an event pulse");
             page(16'h52,1,1,127,1,0,0);
-            pixel(100,1,0);
+            pixel(0,100,1,0);
             expect_packet(32'h05020020,{16'd3,16'h52},0,0,0,0);
             wait_records();
-            read_status(3,3);
+            read_status(3,4);
             read_status(10,{16'd1,16'd0});
             read_status(11,0);
             if(packet_total<100)
@@ -420,6 +532,7 @@ module tb_core;
         run_abort();
         run_full_width();
         run_page_overlap();
+        run_backtrack();
         run_rejection_and_final_marker();
         $display("PASS core verified=%0d cycles=%0d",verified,cycle);
         $finish;

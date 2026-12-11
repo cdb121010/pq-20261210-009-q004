@@ -33,7 +33,7 @@ module tb_units;
     wire [5:0] bbox_first,bbox_last;
     wire [7:0] quality;
     page_metrics m(
-       .clk(clk),.rst(rst),.page_start(page_start),.row_accepted(row_accept),.width(row_width),
+       .clk(clk),.rst(rst),.page_start(page_start),.row_accepted(row_accept),.row_covered(row_width),
        .row_ink(row_ink),.row_low_clip(row_lo),.row_high_clip(row_hi),.row_segments(row_seg),
        .band_accepted(band_accept),.band_left(band_left),.band_right(band_right),
        .band_first(band_first),.band_last(band_last),

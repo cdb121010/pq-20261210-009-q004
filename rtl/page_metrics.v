@@ -7,7 +7,7 @@ module page_metrics #(
     input wire rst,
     input wire page_start,
     input wire row_accepted,
-    input wire [XW:0] width,
+    input wire [XW:0] row_covered,
     input wire [XW:0] row_ink,
     input wire [XW:0] row_low_clip,
     input wire [XW:0] row_high_clip,
@@ -59,7 +59,7 @@ module page_metrics #(
         end else begin
             if (row_accepted) begin
                 rows <= rows + 1'b1;
-                pixels <= pixels + width;
+                pixels <= pixels + row_covered;
                 ink <= ink + row_ink;
                 low_clip <= low_clip + row_low_clip;
                 high_clip <= high_clip + row_high_clip;

@@ -29,6 +29,7 @@ module reader_scanner (
     input wire sample_valid,
     output wire sample_ready,
     input wire [7:0] sample_gray,
+    input wire [4:0] sample_col,
     input wire sample_end_line,
     input wire sample_end_page,
     output wire stream_valid,
@@ -59,16 +60,26 @@ module reader_scanner (
     wire [4:0] capture_error_col;
     wire [5:0] capture_error_row;
     wire capture_active, capture_exhausted, capture_ready;
-    wire capture_valid, capture_row_ready;
     wire [31:0] capture_bits;
+    wire [5:0] capture_frontier;
     wire [5:0] capture_row;
-    wire [5:0] capture_low, capture_high;
-    wire capture_last;
+    wire capture_fin, capture_fin_ready, capture_fin_last;
+    wire [5:0] capture_low, capture_high, capture_covered;
+    wire [7:0] capture_conflicts;
+    wire conflict_valid, conflict_ready;
+    wire [4:0] conflict_col;
+    wire [7:0] conflict_old, conflict_new;
+    wire [5:0] sweep_covered;
+    wire [7:0] sweep_dups, sweep_conflicts;
+    wire [27:0] last_conflict;
+    wire open_segment;
+    wire [4:0] open_left;
     wire segment_valid, segment_ready;
     wire [4:0] segment_left, segment_right;
     wire [5:0] segment_row, segment_ink;
     wire row_valid, row_mux_ready, row_band_ready, row_done;
-    wire [5:0] row_num, row_ink, row_low, row_high, row_segments_count;
+    wire [5:0] row_num, row_ink, row_low, row_high, row_segments_count, row_covered;
+    wire [7:0] row_conflicts;
     wire row_last, segment_busy;
     wire band_valid, band_ready;
     wire [4:0] band_left, band_right;
@@ -173,24 +184,37 @@ module reader_scanner (
         .pixel_valid(sample_valid && accepting),
         .pixel_ready(capture_ready),
         .pixel(sample_gray),
+        .pixel_col(sample_col),
         .pixel_line_end(sample_end_line),
         .pixel_page_end(sample_end_page),
         .cal_col(cal_col),
         .cal_dark(dark),
         .cal_white(white),
-        .row_valid(capture_valid),
-        .row_ready(capture_row_ready),
         .row_bits(capture_bits),
-        .row_number(capture_row),
-        .row_low_clip(capture_low),
-        .row_high_clip(capture_high),
-        .row_last(capture_last),
+        .frontier(capture_frontier),
+        .cur_row(capture_row),
+        .fin_valid(capture_fin),
+        .fin_ready(capture_fin_ready),
+        .fin_low_clip(capture_low),
+        .fin_high_clip(capture_high),
+        .fin_covered(capture_covered),
+        .fin_conflicts(capture_conflicts),
+        .fin_last(capture_fin_last),
+        .conflict_valid(conflict_valid),
+        .conflict_ready(conflict_ready),
+        .conflict_col(conflict_col),
+        .conflict_old(conflict_old),
+        .conflict_new(conflict_new),
         .error_valid(capture_error),
         .error_code(capture_error_code),
         .error_col(capture_error_col),
         .error_row(capture_error_row),
         .active(capture_active),
-        .exhausted(capture_exhausted)
+        .exhausted(capture_exhausted),
+        .covered_count(sweep_covered),
+        .dup_count(sweep_dups),
+        .conflict_count(sweep_conflicts),
+        .last_conflict(last_conflict)
     );
 
     row_segments words(
@@ -200,13 +224,16 @@ module reader_scanner (
         .width(width),
         .min_ink(min_ink),
         .join_gap(join_gap),
-        .row_valid(capture_valid && accepting),
-        .row_ready(capture_row_ready),
-        .row_bits(capture_bits),
-        .row_number(capture_row),
-        .row_low_clip(capture_low),
-        .row_high_clip(capture_high),
-        .row_last(capture_last),
+        .bits(capture_bits),
+        .frontier(capture_frontier),
+        .cur_row(capture_row),
+        .fin_valid(capture_fin && accepting),
+        .fin_ready(capture_fin_ready),
+        .fin_low_clip(capture_low),
+        .fin_high_clip(capture_high),
+        .fin_covered(capture_covered),
+        .fin_conflicts(capture_conflicts),
+        .fin_last(capture_fin_last),
         .seg_valid(segment_valid),
         .seg_ready(segment_ready),
         .seg_left(segment_left),
@@ -220,7 +247,11 @@ module reader_scanner (
         .done_low_clip(row_low),
         .done_high_clip(row_high),
         .done_segments(row_segments_count),
+        .done_covered(row_covered),
+        .done_conflicts(row_conflicts),
         .done_last(row_last),
+        .open_segment(open_segment),
+        .open_left(open_left),
         .busy(segment_busy)
     );
 
@@ -256,7 +287,7 @@ module reader_scanner (
         .rst(rst),
         .page_start(opened),
         .row_accepted(row_fire),
-        .width(width),
+        .row_covered(row_covered),
         .row_ink(row_ink),
         .row_low_clip(row_low),
         .row_high_clip(row_high),
@@ -289,6 +320,12 @@ module reader_scanner (
         .push_ready(enqueue_ready),
         .push(enqueue),
         .payload(record_payload),
+        .conflict_valid(conflict_valid),
+        .conflict_ready(conflict_ready),
+        .conflict_row(capture_row),
+        .conflict_col(conflict_col),
+        .conflict_old(conflict_old),
+        .conflict_new(conflict_new),
         .seg_valid(segment_valid),
         .seg_ready(segment_ready),
         .seg_left(segment_left),
@@ -303,6 +340,8 @@ module reader_scanner (
         .line_low(row_low),
         .line_high(row_high),
         .line_segments(row_segments_count),
+        .line_covered(row_covered),
+        .line_conflicts(row_conflicts),
         .band_valid(band_valid),
         .band_ready(band_ready),
         .band_left(band_left),
@@ -394,7 +433,7 @@ module reader_scanner (
     always @* begin
         case(status_addr)
             0: status_data = {16'd0, generation};
-            1: status_data = {18'b0, capture_active, segment_busy, capture_valid,
+            1: status_data = {18'b0, capture_active, segment_busy, capture_fin,
                               packet_idle, cfg_open, cfg_complete, high_water,
                               queue_count, page_busy, page_ready};
             2: status_data = pages_ok;
@@ -413,6 +452,10 @@ module reader_scanner (
             15: status_data = {segments,bands};
             16: status_data = {15'b0,last_failed,8'b0,quality};
             17: status_data = {3'b0,bbox_left,3'b0,bbox_right,2'b0,bbox_first,2'b0,bbox_last};
+            18: status_data = {2'b0,capture_row,2'b0,capture_frontier,
+                               2'b0,sweep_covered,open_segment,open_left};
+            19: status_data = {4'b0,last_conflict};
+            20: status_data = {16'b0,sweep_dups,sweep_conflicts};
             default: status_data = 0;
         endcase
     end
